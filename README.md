@@ -4,7 +4,7 @@
 
 ## 下载安装包
 
-前往 [Releases](https://github.com/JX4958/-/releases/latest) 页面下载最新未签名 HAP（需用你自己的华为开发者账号重签名后安装，详见 Release 说明）。
+前往 [Releases](https://github.com/JX4958/Sicnu-for-harmoney/releases/latest) 页面下载最新安装包：`SicnuJw-v2.0.hap` 为已签名版本可直接安装，`SicnuJw-v2.0-unsigned.hap` 为未签名版本（如需自行重签名详见 Release 说明）。
 
 ## 构建未签名安装包
 
