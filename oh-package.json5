@@ -1,0 +1,11 @@
+{
+  "modelVersion": "26.0.0",
+  "name": "scnujw-harmony",
+  "version": "2.0.0",
+  "description": "狮山通 HarmonyOS NEXT 客户端（未签名 HAP）",
+  "main": "",
+  "author": "",
+  "license": "MIT",
+  "dependencies": {},
+  "devDependencies": {}
+}

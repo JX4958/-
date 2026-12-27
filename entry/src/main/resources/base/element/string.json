@@ -1,0 +1,48 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "狮山通 — 四川师范大学教务客户端"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "狮山通"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "狮山通"
+    },
+    {
+      "name": "bluetooth_reason",
+      "value": "连接趣智校园（凯路）蓝牙水控设备，用于开阀与结束用水"
+    },
+    {
+      "name": "form_label",
+      "value": "今日课程卡片"
+    },
+    {
+      "name": "form_display_name",
+      "value": "今日课程"
+    },
+    {
+      "name": "form_desc",
+      "value": "今天的课表：时间、课程、教室、任课老师"
+    },
+    {
+      "name": "form_display_name_big",
+      "value": "整周课表·大卡"
+    },
+    {
+      "name": "form_desc_big",
+      "value": "4×6 大卡片：整周课表，周一~周日各有什么课一眼看全"
+    },
+    {
+      "name": "form_display_name_small",
+      "value": "今日课程·小卡"
+    },
+    {
+      "name": "form_desc_small",
+      "value": "2×2 小卡片：今天的两节课，卡内上下滑看其余"
+    }
+  ]
+}

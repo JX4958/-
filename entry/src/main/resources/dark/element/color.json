@@ -1,0 +1,40 @@
+{
+  "color": [
+    {
+      "name": "start_window_background",
+      "value": "#101413"
+    },
+    {
+      "name": "item_title_font",
+      "value": "#E6FFFFFF"
+    },
+    {
+      "name": "card_bg",
+      "value": "#1B201E"
+    },
+    {
+      "name": "card_text",
+      "value": "#E8EAE9"
+    },
+    {
+      "name": "card_sub",
+      "value": "#8A9791"
+    },
+    {
+      "name": "card_primary",
+      "value": "#4FBE8C"
+    },
+    {
+      "name": "card_chip_bg",
+      "value": "#1F3A2E"
+    },
+    {
+      "name": "card_chip_text",
+      "value": "#6FD3A3"
+    },
+    {
+      "name": "card_divider",
+      "value": "#1FFFFFFF"
+    }
+  ]
+}
