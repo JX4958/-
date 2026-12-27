@@ -183,6 +183,8 @@ export function parseExtra(raw: string): ScheduleExtraData {
 
 export class ScheduleExtraStore {
   private static readonly NAME: string = '/cache/schedule_extra.json';
+  // 进程内最近一次成功读写的手动课快照：仅当磁盘文件缺失/损坏（非用户主动删空）时兜底
+  private static lastGood: ScheduleExtraData | null = null;
 
   static load(filesDir: string): ScheduleExtraData {
     const dir: string = filesDir + '/cache';
@@ -192,10 +194,24 @@ export class ScheduleExtraStore {
         fs.mkdirSync(dir);
       }
       if (!fs.accessSync(p)) {
+        if (ScheduleExtraStore.lastGood !== null) {
+          return ScheduleExtraStore.lastGood;
+        }
         return emptyExtra();
       }
-      return parseExtra(fs.readTextSync(p));
+      const raw: string = fs.readTextSync(p);
+      // 校验 JSON 合法，半截文件或损坏不能当成「用户已删空」
+      const probe = JSON.parse(raw) as Object;
+      if (probe === null || typeof probe !== 'object') {
+        throw new Error('bad extra json');
+      }
+      const parsed: ScheduleExtraData = parseExtra(raw);
+      ScheduleExtraStore.lastGood = parsed;
+      return parsed;
     } catch (e) {
+      if (ScheduleExtraStore.lastGood !== null) {
+        return ScheduleExtraStore.lastGood;
+      }
       return emptyExtra();
     }
   }
@@ -203,15 +219,33 @@ export class ScheduleExtraStore {
   static save(filesDir: string, data: ScheduleExtraData): boolean {
     const dir: string = filesDir + '/cache';
     const p: string = filesDir + ScheduleExtraStore.NAME;
+    const tmp: string = p + '.tmp';
     try {
       if (!fs.accessSync(dir)) {
         fs.mkdirSync(dir);
       }
-      const f: fs.File = fs.openSync(p, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+      // 原子写：先写临时文件再替换正式文件，避免写入中断留下半截 JSON
+      const f: fs.File = fs.openSync(tmp, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
       fs.writeSync(f.fd, JSON.stringify(data));
       fs.closeSync(f);
+      try {
+        if (fs.accessSync(p)) {
+          fs.unlinkSync(p);
+        }
+        fs.renameSync(tmp, p);
+      } catch (re) {
+        // rename 失败时退回直接写正式文件
+        const rf: fs.File = fs.openSync(p, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+        fs.writeSync(rf.fd, JSON.stringify(data));
+        fs.closeSync(rf);
+        if (fs.accessSync(tmp)) {
+          fs.unlinkSync(tmp);
+        }
+      }
+      ScheduleExtraStore.lastGood = data;
       return true;
     } catch (e) {
+      console.error('ScheduleExtraStore.save failed: ' + JSON.stringify(e));
       return false;
     }
   }

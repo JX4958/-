@@ -467,6 +467,19 @@ struct SchedulePane {
   @State pkStart: number = 1;
   @State pkEnd: number = 2;
   @State formErr: string = '';
+  // 空白格选格态：点空白格只出浅灰「+」小卡片（无行列灰带），再点「+」进添加页；
+  // 在空白格或「+」卡片上按住直接上下拖动，加号框实时跟手伸缩并显示行列高亮，松手直接进添加页。
+  @State selDay: number = 0;
+  @State selStart: number = 1;
+  @State selEnd: number = 1;
+  @State dragActive: boolean = false;
+  private pressSec: number = 1;
+  private pressLocalY: number = 0;
+  private dragAnchor: number = 1;
+  private lastDragEndAt: number = 0;
+  private slotTouchDown: boolean = false;
+  // 周数弹窗草稿：取消不改动 fWeeks，完成才写回；三个圆圈勾选态由 wkDraft 实时推导
+  @State wkDraft: number[] = [];
 
   private filesDir(): string {
     try {
@@ -478,8 +491,29 @@ struct SchedulePane {
 
   private loadExtra(): void {
     const dir: string = this.filesDir();
-    this.extraData = dir.length > 0 ? ScheduleExtraStore.load(dir) : emptyExtra();
+    const loaded: ScheduleExtraData = dir.length > 0 ? ScheduleExtraStore.load(dir) : emptyExtra();
+    // 合并保护：内存里有、磁盘文件里暂时没有的手动课（如上次写盘抖动）合并保留并补写盘；
+    // 手动删除已先从内存移除，不会被误恢复。
+    let needSave: boolean = false;
+    for (let i: number = 0; i < this.extraData.manual.length; i++) {
+      const m: ManualCourse = this.extraData.manual[i];
+      let found: boolean = false;
+      for (let j: number = 0; j < loaded.manual.length; j++) {
+        if (loaded.manual[j].id === m.id) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        loaded.manual.push(m);
+        needSave = true;
+      }
+    }
+    this.extraData = loaded;
     this.extraRev = this.extraRev + 1;
+    if (needSave && dir.length > 0) {
+      ScheduleExtraStore.save(dir, this.extraData);
+    }
   }
 
   private persistExtra(): void {
@@ -547,15 +581,16 @@ struct SchedulePane {
 
   private allBlocks(): CourseBlock[] {
     const out: CourseBlock[] = [];
+    // 手动添加的课程排最前：与教务课时间重叠时优先保证用户自己加的课能显示，不被 clash 挤掉
+    const mb: CourseBlock[] = this.manualBlocks();
+    for (let i: number = 0; i < mb.length; i++) {
+      out.push(mb[i]);
+    }
     const s: ScheduleResult | null = this.schedData;
     if (s !== null) {
       for (let i: number = 0; i < s.blocks.length; i++) {
         out.push(s.blocks[i]);
       }
-    }
-    const mb: CourseBlock[] = this.manualBlocks();
-    for (let i: number = 0; i < mb.length; i++) {
-      out.push(mb[i]);
     }
     return out;
   }
@@ -630,6 +665,7 @@ struct SchedulePane {
   }
 
   private openDetail(b: CourseBlock, week: number): void {
+    this.selDay = 0;
     this.detail = b;
     this.detailWeek = week;
   }
@@ -680,18 +716,94 @@ struct SchedulePane {
     return out;
   }
 
-  private openAddCourse(day: number, startSec: number): void {
+  // 空白格单击：只显示浅灰「+」小卡片（不显示行列灰带），不直接跳添加页
+  private onBlankTap(day: number): void {
+    if (Date.now() - this.lastDragEndAt < 350 || this.dragActive) {
+      return;
+    }
+    this.selDay = day;
+    this.selStart = this.pressSec;
+    this.selEnd = this.pressSec;
+  }
+
+  // 点击选中的「+」卡片：进入添加课程页，预填当前选中的星期与起止节次
+  private tapPlusCard(): void {
+    if (Date.now() - this.lastDragEndAt < 350) {
+      return;
+    }
+    const d: number = this.selDay;
+    const s: number = this.selStart;
+    const e: number = this.selEnd;
+    this.selDay = 0;
+    this.openAddCourse(d, s, e);
+  }
+
+  // 按住直接拖动（不需要长按）：一达到位移阈值立即进入扩选态
+  private startSlotDrag(day: number): void {
+    this.dragActive = true;
+    this.dragAnchor = this.pressSec;
+    this.selDay = day;
+    this.selStart = this.pressSec;
+    this.selEnd = this.pressSec;
+  }
+
+  // 手指当前位置严格跟手：手指移到哪一节就扩到哪一节，往回缩立即缩回
+  private moveSlotDrag(e: GestureEvent): void {
+    if (!this.dragActive) {
+      return;
+    }
+    const curY: number = this.pressLocalY + e.offsetY;
+    let target: number = Math.floor(curY / SchedulePane.ROW_H) + 1;
+    const maxSec: number = this.rows();
+    if (target < 1) {
+      target = 1;
+    }
+    if (target > maxSec) {
+      target = maxSec;
+    }
+    this.selStart = Math.min(this.dragAnchor, target);
+    this.selEnd = Math.max(this.dragAnchor, target);
+  }
+
+  // 拖动松手：自动进入添加课程页并填好起止节次
+  private endSlotDrag(): void {
+    if (!this.dragActive) {
+      return;
+    }
+    this.dragActive = false;
+    this.lastDragEndAt = Date.now();
+    const d: number = this.selDay;
+    const s: number = this.selStart;
+    const e: number = this.selEnd;
+    this.selDay = 0;
+    if (d >= 1) {
+      this.openAddCourse(d, s, e);
+    }
+  }
+
+  private cancelSlotDrag(): void {
+    this.dragActive = false;
+  }
+
+  private openAddCourse(day: number, startSec: number, endSec: number = 0): void {
+    this.selDay = 0;
+    this.dragActive = false;
     this.editId = '';
     this.fName = '';
     this.fRoom = '';
     this.fTeacher = '';
     this.fTemp = true;
-    this.fWeeks = this.pickerWeeks();
+    // 课程周期默认只有外面课表当前查看的那一周
+    this.fWeeks = [this.displayWeek()];
     const wd: number = day >= 1 && day <= 7 ? day : SchedulePane.today();
-    let start: number = startSec >= 1 && startSec <= CourseTimes.count() ? startSec : 1;
+    const maxSec: number = CourseTimes.count();
+    let start: number = startSec >= 1 && startSec <= maxSec ? startSec : 1;
     let count: number = 2;
-    if (start + count - 1 > CourseTimes.count()) {
-      count = CourseTimes.count() - start + 1;
+    if (endSec >= start) {
+      count = Math.min(endSec, maxSec) - start + 1;
+    }
+    if (start + count - 1 > maxSec) {
+      count = Math.max(1, maxSec - start + 1);
     }
     const slot: ManualSlot = {
       weekday: wd,
@@ -702,8 +814,10 @@ struct SchedulePane {
     this.fSlots = [slot];
     this.formErr = '';
     this.pickerMode = 0;
-    this.addOpen = true;
-    AppStorage.setOrCreate<boolean>('scheduleAdding', true);
+    animateTo({ duration: 280, curve: Curve.Friction }, (): void => {
+      this.addOpen = true;
+      AppStorage.setOrCreate<boolean>('scheduleAdding', true);
+    });
   }
 
   private openEditManual(id: string): void {
@@ -731,19 +845,39 @@ struct SchedulePane {
     this.formErr = '';
     this.pickerMode = 0;
     this.detail = null;
-    this.addOpen = true;
-    AppStorage.setOrCreate<boolean>('scheduleAdding', true);
+    animateTo({ duration: 280, curve: Curve.Friction }, (): void => {
+      this.addOpen = true;
+      AppStorage.setOrCreate<boolean>('scheduleAdding', true);
+    });
   }
 
   private closeAddCourse(): void {
-    this.addOpen = false;
-    this.pickerMode = 0;
+    this.selDay = 0;
     this.formErr = '';
-    AppStorage.setOrCreate<boolean>('scheduleAdding', false);
+    animateTo({ duration: 240, curve: Curve.Friction }, (): void => {
+      this.addOpen = false;
+      this.pickerMode = 0;
+      AppStorage.setOrCreate<boolean>('scheduleAdding', false);
+    });
+  }
+
+  // 底部菜单统一带动画开关：弹出时收起软键盘避免遮挡面板
+  private changePickerMode(m: number): void {
+    if (m !== 0) {
+      try {
+        focusControl.requestFocus('');
+      } catch (e) {
+      }
+    }
+    const dur: number = m === 0 ? 220 : 260;
+    animateTo({ duration: dur, curve: Curve.Friction }, (): void => {
+      this.pickerMode = m;
+    });
   }
 
   private openWeekPicker(): void {
-    this.pickerMode = 1;
+    this.wkDraft = this.fWeeks.slice();
+    this.changePickerMode(1);
   }
 
   private openSlotPicker(idx: number): void {
@@ -755,11 +889,69 @@ struct SchedulePane {
     this.pkWeekday = s.weekday;
     this.pkStart = s.startSection;
     this.pkEnd = s.startSection + s.sectionCount - 1;
-    this.pickerMode = 2;
+    this.changePickerMode(2);
   }
 
-  private toggleFormWeek(w: number): void {
-    const next: number[] = this.fWeeks.slice();
+  // 根据当前草稿周数集合推导顶部圆圈勾选：1=单周，2=双周，3=全选，0=自定义(三不勾)
+  private wkModeType(): number {
+    const all: number[] = this.pickerWeeks();
+    if (this.wkDraft.length === all.length && this.sameWeekSet(this.wkDraft, all)) {
+      return 3;
+    }
+    const odds: number[] = [];
+    const evens: number[] = [];
+    for (let i: number = 0; i < all.length; i++) {
+      if (all[i] % 2 === 1) {
+        odds.push(all[i]);
+      } else {
+        evens.push(all[i]);
+      }
+    }
+    if (odds.length > 0 && this.sameWeekSet(this.wkDraft, odds)) {
+      return 1;
+    }
+    if (evens.length > 0 && this.sameWeekSet(this.wkDraft, evens)) {
+      return 2;
+    }
+    return 0;
+  }
+
+  private sameWeekSet(a: number[], b: number[]): boolean {
+    if (a.length !== b.length) {
+      return false;
+    }
+    for (let i: number = 0; i < b.length; i++) {
+      if (a.indexOf(b[i]) < 0) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // 点击顶部圆圈选项：未勾则选中对应集合；已勾（再点一次）则取消所有已选周
+  private tapWeekMode(kind: number): void {
+    if (this.wkModeType() === kind) {
+      this.wkDraft = [];
+      return;
+    }
+    const all: number[] = this.pickerWeeks();
+    if (kind === 3) {
+      this.wkDraft = all.slice();
+      return;
+    }
+    const out: number[] = [];
+    for (let i: number = 0; i < all.length; i++) {
+      const w: number = all[i];
+      if ((kind === 1 && w % 2 === 1) || (kind === 2 && w % 2 === 0)) {
+        out.push(w);
+      }
+    }
+    this.wkDraft = out;
+  }
+
+  // 手动切换某个周方块：勾选态由 wkDraft 重新推导，不再匹配时对应勾自动消失
+  private toggleWeekDraft(w: number): void {
+    const next: number[] = this.wkDraft.slice();
     const idx: number = next.indexOf(w);
     if (idx >= 0) {
       next.splice(idx, 1);
@@ -767,15 +959,12 @@ struct SchedulePane {
       next.push(w);
     }
     next.sort((a: number, b: number): number => a - b);
-    this.fWeeks = next;
+    this.wkDraft = next;
   }
 
-  private allFormWeeks(): void {
-    this.fWeeks = this.pickerWeeks();
-  }
-
-  private clearFormWeeks(): void {
-    this.fWeeks = [];
+  private confirmWeekPicker(): void {
+    this.fWeeks = this.wkDraft.slice();
+    this.changePickerMode(0);
   }
 
   private pickWeekday(day: number): void {
@@ -798,7 +987,7 @@ struct SchedulePane {
 
   private confirmSlotPicker(): void {
     if (this.pickerSlot < 0 || this.pickerSlot >= this.fSlots.length) {
-      this.pickerMode = 0;
+      this.changePickerMode(0);
       return;
     }
     const count: number = this.pkEnd - this.pkStart + 1;
@@ -811,7 +1000,7 @@ struct SchedulePane {
     const next: ManualSlot[] = this.fSlots.slice();
     next[this.pickerSlot] = updated;
     this.fSlots = next;
-    this.pickerMode = 0;
+    this.changePickerMode(0);
   }
 
   private addFormSlot(): void {
@@ -1387,9 +1576,16 @@ struct SchedulePane {
     this.refreshing = true;
     const hadData: boolean = this.schedData !== null;
     const beforeTs: number = this.schedTs;
+    const weekBefore: number = this.displayWeek();
     await JwRepository.refreshSchedule();
     this.refreshing = false;
     this.syncFromStore();
+    this.loadExtra();
+    // 刷新前后保持用户正在看的周次不变，避免刷新后课表跳走让人误以为手动课程没了
+    if (weekBefore >= 1 && weekBefore <= this.weekLimit() && this.displayWeek() !== weekBefore) {
+      this.weekOffset = weekBefore - this.baseWeek();
+      this.swiper.changeIndex(weekBefore - 1);
+    }
     if (this.schedErr.length === 0 && this.schedData !== null && this.schedTs > beforeTs) {
       this.showNotice('已更新 · ' + DateUtil.formatClock(this.schedTs), true, 6000);
       if (hadData) {
@@ -1458,16 +1654,37 @@ struct SchedulePane {
           .opacity(0.45)
       }
 
-      // 空位点击区：点某天某一节，直接进入「添加课程」并把星期、节次预填好（对应短视频里点空格 + 的操作）
-      Column() {
-        ForEach(this.sectionList(), (sec: number): void => {
-          Row()
+      // 拖动扩选高亮（对齐参考像素）：选中列整列浅灰竖柱；横向灰块只铺在选中列「左边」的列，右边各列保持干净
+      if (this.dragActive && this.selDay >= 1) {
+        if (day === this.selDay) {
+          Column()
             .width('100%')
-            .height(SchedulePane.ROW_H)
-            .onClick((): void => { this.openAddCourse(day, sec); })
-        }, (sec: number): string => 'hit' + day + '-' + week + '-' + sec)
+            .height(this.rows() * SchedulePane.ROW_H)
+            .backgroundColor(this.isDark ? '#33FFFFFF' : '#DFE3E6')
+            .position({ x: 0, y: 0 })
+            .hitTestBehavior(HitTestMode.None)
+        } else if (day < this.selDay) {
+          Column()
+            .width('100%')
+            .height((this.selEnd - this.selStart + 1) * SchedulePane.ROW_H)
+            .backgroundColor(this.isDark ? '#33FFFFFF' : '#DFE3E6')
+            .position({ x: 0, y: (this.selStart - 1) * SchedulePane.ROW_H })
+            .hitTestBehavior(HitTestMode.None)
+        }
       }
-      .width('100%')
+
+      // 空位手势层：纯点击显示浅灰「+」小卡片；不绑滑动，保证课表上下滚动完全不冲突
+      Column()
+        .width('100%')
+        .height(this.rows() * SchedulePane.ROW_H)
+        .onTouch((e: TouchEvent): void => {
+          if (e.type === TouchType.Down && e.touches.length > 0) {
+            this.pressLocalY = e.touches[0].y;
+            const s: number = Math.floor(e.touches[0].y / SchedulePane.ROW_H) + 1;
+            this.pressSec = Math.max(1, Math.min(this.rows(), s));
+          }
+        })
+        .onClick((): void => { this.onBlankTap(day); })
 
       ForEach(this.blocksOf(day, week), (cell: CellBlock): void => {
         Column({ space: 2 }) {
@@ -1520,6 +1737,47 @@ struct SchedulePane {
       }, (cell: CellBlock): string =>
         'bk' + day + '-' + week + '-' + this.extraRev + '-' + cell.b.startSection + '-' +
           cell.b.courseName + '-' + (cell.current ? '1' : '0') + (cell.skipped ? 's' : '0'))
+
+      // 选中「+」卡片：浅灰圆角小框无阴影（对齐图二），再点它进入添加课程页；按住它上下拖动也能扩节次、松手进添加页
+      if (this.selDay === day) {
+        Stack({ alignContent: Alignment.Center }) {
+          Row()
+            .width(22)
+            .height(2.5)
+            .borderRadius(1.25)
+            .backgroundColor(this.isDark ? '#A8B0AA' : '#8F9591')
+          Row()
+            .width(2.5)
+            .height(22)
+            .borderRadius(1.25)
+            .backgroundColor(this.isDark ? '#A8B0AA' : '#8F9591')
+        }
+        .width('88%')
+        .height((this.selEnd - this.selStart + 1) * SchedulePane.ROW_H - 8)
+        .backgroundColor(this.isDark ? '#282E2B' : '#F2F2F2')
+        .borderRadius(6)
+        .border({ width: 1, color: this.isDark ? '#3A423D' : '#D8DCD9' })
+        .position({ x: 3, y: (this.selStart - 1) * SchedulePane.ROW_H + 4 })
+        .onTouch((e: TouchEvent): void => {
+          if (e.type === TouchType.Down && e.touches.length > 0) {
+            this.slotTouchDown = true;
+            const localY: number = (this.selStart - 1) * SchedulePane.ROW_H + e.touches[0].y;
+            this.pressLocalY = localY;
+            const s: number = Math.floor(localY / SchedulePane.ROW_H) + 1;
+            this.pressSec = Math.max(1, Math.min(this.rows(), s));
+          } else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
+            this.slotTouchDown = false;
+          }
+        })
+        .onClick((): void => { this.tapPlusCard(); })
+        .gesture(
+          PanGesture({ direction: PanDirection.Vertical, distance: 6 })
+            .onActionStart((): void => { this.startSlotDrag(day); })
+            .onActionUpdate((e: GestureEvent): void => { this.moveSlotDrag(e); })
+            .onActionEnd((): void => { this.endSlotDrag(); })
+            .onActionCancel((): void => { this.cancelSlotDrag(); })
+        )
+      }
     }
     .layoutWeight(1)
     .height(this.rows() * SchedulePane.ROW_H)
@@ -1534,40 +1792,52 @@ struct SchedulePane {
         .width('100%')
         .height(this.rows() * SchedulePane.ROW_H)
     } else {
-      Row() {
-        Column() {
-          ForEach(this.sectionList(), (sec: number): void => {
-            Column({ space: 1 }) {
-              Text(sec.toString())
-                .fontSize(10)
-                .fontColor(Theme.of(this.isDark).textSecondary)
-              if (this.timeOf(sec).length > 0) {
-                Text(this.timeOf(sec))
-                  .fontSize(7)
-                  .fontColor(Theme.of(this.isDark).textSecondary)
-                  .opacity(0.7)
-                Text(CourseTimes.endOf(sec))
-                  .fontSize(7)
-                  .fontColor(Theme.of(this.isDark).textSecondary)
-                  .opacity(0.7)
-              }
-            }
+      Stack({ alignContent: Alignment.TopStart }) {
+        // 选区行左侧时间栏的横向高亮衬底（放在最底层，不遮时间数字）
+        if (this.dragActive && this.selDay >= 1) {
+          Column()
             .width(SchedulePane.RAIL_W)
-            .height(SchedulePane.ROW_H)
-            .justifyContent(FlexAlign.Center)
-            .alignItems(HorizontalAlign.Center)
-            .border({ width: { bottom: 1 }, color: Theme.of(this.isDark).divider })
-          }, (sec: number): string => 'ax' + key + '-' + sec)
+            .height((this.selEnd - this.selStart + 1) * SchedulePane.ROW_H)
+            .backgroundColor(this.isDark ? '#33FFFFFF' : '#DFE3E6')
+            .position({ x: 0, y: (this.selStart - 1) * SchedulePane.ROW_H })
+            .hitTestBehavior(HitTestMode.None)
         }
-        .width(SchedulePane.RAIL_W)
+        Row() {
+          Column() {
+            ForEach(this.sectionList(), (sec: number): void => {
+              Column({ space: 1 }) {
+                Text(sec.toString())
+                  .fontSize(10)
+                  .fontColor(Theme.of(this.isDark).textSecondary)
+                if (this.timeOf(sec).length > 0) {
+                  Text(this.timeOf(sec))
+                    .fontSize(7)
+                    .fontColor(Theme.of(this.isDark).textSecondary)
+                    .opacity(0.7)
+                  Text(CourseTimes.endOf(sec))
+                    .fontSize(7)
+                    .fontColor(Theme.of(this.isDark).textSecondary)
+                    .opacity(0.7)
+                }
+              }
+              .width(SchedulePane.RAIL_W)
+              .height(SchedulePane.ROW_H)
+              .justifyContent(FlexAlign.Center)
+              .alignItems(HorizontalAlign.Center)
+              .border({ width: { bottom: 1 }, color: Theme.of(this.isDark).divider })
+            }, (sec: number): string => 'ax' + key + '-' + sec)
+          }
+          .width(SchedulePane.RAIL_W)
 
-        ForEach([1, 2, 3, 4, 5, 6, 7], (day: number): void => {
-          this.dayColumn(day, week)
-        }, (day: number): string => key + '-col' + day)
+          ForEach([1, 2, 3, 4, 5, 6, 7], (day: number): void => {
+            this.dayColumn(day, week)
+          }, (day: number): string => key + '-col' + day)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Top)
       }
       .width('100%')
       .padding({ right: 4 })
-      .alignItems(VerticalAlign.Top)
     }
   }
 
@@ -1613,6 +1883,7 @@ struct SchedulePane {
             .height(this.rows() * SchedulePane.ROW_H)
             .onChange((i: number): void => {
               this.weekOffset = (i + 1) - this.baseWeek();
+              this.selDay = 0;
             })
         }
         }
@@ -1631,6 +1902,12 @@ struct SchedulePane {
       .height('100%')
       .scrollBar(BarState.Off)
       .contentEndOffset(118)
+      .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer, recognizers: Array<GestureRecognizer>): GestureJudgeResult => {
+        if (this.slotTouchDown && current.getType() === GestureControl.GestureType.PAN_GESTURE) {
+          return GestureJudgeResult.REJECT;
+        }
+        return GestureJudgeResult.CONTINUE;
+      })
       }
       .mode(NavigationMode.Stack)
       .titleMode(HdsNavigationTitleMode.MINI)
@@ -2227,6 +2504,7 @@ struct SchedulePane {
         }
         .width('100%')
         .layoutWeight(1)
+        .align(Alignment.Top)
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.None)
       }
@@ -2246,6 +2524,49 @@ struct SchedulePane {
     .width('100%')
     .height('100%')
     .backgroundColor(this.theme().bg)
+    .transition(TransitionEffect.asymmetric(
+      TransitionEffect.translate({ x: '100%' }).animation({ duration: 280, curve: Curve.Friction }),
+      TransitionEffect.translate({ x: '100%' }).animation({ duration: 240, curve: Curve.Friction })
+    ))
+  }
+
+  // 选周弹窗顶部的单个圆圈勾选选项：单周 / 双周 / 全选
+  @Builder
+  weekOptItem(label: string, kind: number) {
+    Row({ space: 8 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        Circle()
+          .width(20)
+          .height(20)
+          .fill(this.wkModeType() === kind ? this.theme().primary : Color.Transparent)
+          .stroke(this.wkModeType() === kind ? this.theme().primary : '#C5CBC7')
+          .strokeWidth(1.6)
+        if (this.wkModeType() === kind) {
+          Row()
+            .width(5.2)
+            .height(2)
+            .borderRadius(1)
+            .backgroundColor('#FFFFFF')
+            .rotate({ angle: 40 })
+            .position({ x: 4.2, y: 11.1 })
+          Row()
+            .width(10.2)
+            .height(2)
+            .borderRadius(1)
+            .backgroundColor('#FFFFFF')
+            .rotate({ angle: -45 })
+            .position({ x: 6.9, y: 9.2 })
+        }
+      }
+      .width(20)
+      .height(20)
+
+      Text(label)
+        .fontSize(14)
+        .fontColor(this.theme().textPrimary)
+    }
+    .padding({ left: 6, right: 6, top: 8, bottom: 8 })
+    .onClick((): void => { this.tapWeekMode(kind); })
   }
 
   @Builder
@@ -2255,64 +2576,66 @@ struct SchedulePane {
         .width('100%')
         .height('100%')
         .backgroundColor('#66000000')
-        .onClick((): void => { this.pickerMode = 0; })
+        .onClick((): void => { this.changePickerMode(0); })
+        .transition(TransitionEffect.opacity(0).animation({ duration: 240, curve: Curve.EaseOut }))
 
       Column() {
+        // 标题栏：取消 / 周数 / 完成（取消放弃草稿，完成写回课程周期）
         Row() {
-          Text('选择课程周期')
+          Text('取消')
+            .fontSize(16)
+            .fontColor(this.theme().textSecondary)
+            .layoutWeight(1)
+            .textAlign(TextAlign.Start)
+            .padding({ top: 6, bottom: 6 })
+            .onClick((): void => { this.changePickerMode(0); })
+          Text('周数')
             .fontSize(17)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.theme().textPrimary)
-          Blank()
-          Text('完成')
-            .fontSize(15)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.theme().primary)
-            .padding({ left: 10, top: 6, bottom: 6 })
-            .onClick((): void => { this.pickerMode = 0; })
-        }
-        .width('100%')
-        .margin({ bottom: 8 })
-
-        Row() {
-          Text(this.fWeeks.length > 0 ? weeksText(this.fWeeks) : '未选择周次')
-            .fontSize(12)
-            .fontColor(this.theme().textSecondary)
-            .layoutWeight(1)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text('全选')
-            .fontSize(12)
-            .fontColor(this.theme().primary)
-            .padding({ left: 10, top: 4, bottom: 4 })
-            .onClick((): void => { this.allFormWeeks(); })
-          Text('清空')
-            .fontSize(12)
-            .fontColor(this.theme().textSecondary)
-            .padding({ left: 12, top: 4, bottom: 4 })
-            .onClick((): void => { this.clearFormWeeks(); })
+          Row() {
+            Blank()
+            Text('完成')
+              .fontSize(16)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.theme().primary)
+              .padding({ left: 12, top: 6, bottom: 6 })
+              .onClick((): void => { this.confirmWeekPicker(); })
+          }
+          .layoutWeight(1)
         }
         .width('100%')
         .margin({ bottom: 10 })
 
+        // 单周 / 双周 / 全选 三个圆圈勾选选项
+        Row({ space: 20 }) {
+          this.weekOptItem('单周', 1)
+          this.weekOptItem('双周', 2)
+          this.weekOptItem('全选', 3)
+        }
+        .justifyContent(FlexAlign.Center)
+        .width('100%')
+        .margin({ bottom: 16 })
+
         Grid() {
           ForEach(this.pickerWeeks(), (w: number): void => {
             GridItem() {
-              Text('第' + w.toString() + '周')
-                .fontSize(12)
-                .fontColor(this.fWeeks.indexOf(w) >= 0 ? '#FFFFFF' : this.theme().primary)
-                .backgroundColor(this.fWeeks.indexOf(w) >= 0 ? this.theme().primary : this.theme().primarySoft)
+              Text(w.toString())
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.wkDraft.indexOf(w) >= 0 ? '#FFFFFF' : this.theme().textPrimary)
+                .backgroundColor(this.wkDraft.indexOf(w) >= 0 ? this.theme().primary : this.theme().primarySoft)
                 .width('100%')
-                .height(34)
+                .height(44)
                 .textAlign(TextAlign.Center)
-                .borderRadius(8)
-                .onClick((): void => { this.toggleFormWeek(w); })
+                .borderRadius(9)
+                .onClick((): void => { this.toggleWeekDraft(w); })
             }
-          }, (w: number): string => 'pw' + w + '-' + (this.fWeeks.indexOf(w) >= 0 ? '1' : '0'))
+          }, (w: number): string => 'pw' + w + '-' + (this.wkDraft.indexOf(w) >= 0 ? '1' : '0'))
         }
         .columnsTemplate('1fr 1fr 1fr 1fr 1fr')
-        .columnsGap(8)
-        .rowsGap(8)
+        .columnsGap(10)
+        .rowsGap(10)
         .width('100%')
         .height(260)
       }
@@ -2321,6 +2644,10 @@ struct SchedulePane {
       .backgroundColor(this.theme().surface)
       .borderRadius({ topLeft: 22, topRight: 22 })
       .onClick((): void => {})
+      .transition(TransitionEffect.asymmetric(
+        TransitionEffect.translate({ y: '100%' }).animation({ duration: 260, curve: Curve.Friction }),
+        TransitionEffect.translate({ y: '100%' }).animation({ duration: 220, curve: Curve.Friction })
+      ))
     }
     .width('100%')
     .height('100%')
@@ -2333,7 +2660,8 @@ struct SchedulePane {
         .width('100%')
         .height('100%')
         .backgroundColor('#66000000')
-        .onClick((): void => { this.pickerMode = 0; })
+        .onClick((): void => { this.changePickerMode(0); })
+        .transition(TransitionEffect.opacity(0).animation({ duration: 240, curve: Curve.EaseOut }))
 
       Column() {
         Row() {
@@ -2439,6 +2767,10 @@ struct SchedulePane {
       .backgroundColor(this.theme().surface)
       .borderRadius({ topLeft: 22, topRight: 22 })
       .onClick((): void => {})
+      .transition(TransitionEffect.asymmetric(
+        TransitionEffect.translate({ y: '100%' }).animation({ duration: 260, curve: Curve.Friction }),
+        TransitionEffect.translate({ y: '100%' }).animation({ duration: 220, curve: Curve.Friction })
+      ))
     }
     .width('100%')
     .height('100%')
